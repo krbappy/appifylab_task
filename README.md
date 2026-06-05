@@ -173,3 +173,55 @@ Four high-value integration tests (Vitest + Supertest + in-memory MongoDB), real
   authors), never N+1.
 - **Stateless API** (cookie-JWT, no per-request DB lookup) → horizontally scalable.
 - Honest demo-vs-production split: Redis caching, sharding, and read replicas are the next steps.
+
+---
+
+## Deployment notes
+
+Stack: **MongoDB Atlas** + API on **Render** + SPA on **Vercel** + **Cloudinary**.
+
+The repo is one npm-workspaces monorepo (`client`, `server`, `shared`). Nothing needs to be
+restructured to deploy: the frontend and backend are deployed as **two separate services from the
+same repo**, each pointed at its own part of the tree. Config lives in `vercel.json` (frontend) and
+`render.yaml` (backend).
+
+### Topology: same origin via a Vercel proxy
+
+The browser only ever talks to the Vercel domain. `vercel.json` rewrites `/api/*` to the Render
+service, so from the browser's point of view the API is same-origin. This keeps cookies on the
+recommended **`SameSite=Lax`** path (no split-domain `SameSite=None`). The client
+already calls the relative base `/api/v1` (`client/src/api/client.ts`), so **no code change** is needed.
+
+```
+browser ──> https://<app>.vercel.app ──(/api/* rewrite)──> https://buddyscript-api.onrender.com
+            static SPA (client/dist)                        Express API (server, persistent Node)
+```
+
+### Backend — Render (`render.yaml`)
+
+1. Render → New → **Blueprint** → pick this repo. It reads `render.yaml`.
+2. Fill the values marked `sync: false`: `MONGODB_URI`, `CLOUDINARY_*`, and `CORS_ORIGIN`
+   (set this to the exact Vercel URL once you have it, e.g. `https://buddyscript.vercel.app`).
+   The JWT secrets are auto-generated.
+3. Deploy. Confirm `https://<service>.onrender.com/api/v1/health` returns `{"status":"ok"}`.
+
+Install runs at the repo root (`npm install`) so the `@appify/shared` workspace links; start runs
+`tsx` from the `server` workspace — no build step.
+
+### Frontend — Vercel (`vercel.json`)
+
+1. Edit `vercel.json` → set the `/api/*` rewrite `destination` to your real Render URL.
+2. Vercel → New Project → import this repo. Leave Root Directory as the repo root; `vercel.json`
+   handles install/build/output (`client/dist`) and the SPA fallback.
+3. Deploy, then set `CORS_ORIGIN` on Render to the resulting Vercel URL and redeploy the API.
+
+Leave `VITE_API_URL` unset on Vercel so the SPA uses the relative `/api/v1` proxy.
+
+### `TRUST_PROXY`
+
+Requests reach the API through two proxies (Vercel, then Render), so `render.yaml` sets
+`TRUST_PROXY=2`. After deploy, check the logs show real client IPs (not a proxy address) — the
+IP-based rate limiter depends on it. Adjust if everyone lands in one bucket.
+
+> Fallback (not used here): a true split-domain deploy needs `COOKIE_SAMESITE=none`,
+> `COOKIE_SECURE=true`, and exact-origin CORS.
